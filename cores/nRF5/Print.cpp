@@ -25,6 +25,32 @@
 #include "libc/printf/printf.h"
 #include "Print.h"
 
+// Collects the output of printf so that write() gets it in chunks instead of
+// single characters, which a BLE stream would send as separate packets.
+struct PrintfChunk
+{
+  Print *stream;
+  size_t length;
+  char data[64];
+};
+
+static void flushPrintfChunk(PrintfChunk *chunk)
+{
+  if (chunk->length > 0) {
+    chunk->stream->write(chunk->data, chunk->length);
+    chunk->length = 0;
+  }
+}
+
+static void addToPrintfChunk(char c, void *arg)
+{
+  PrintfChunk *chunk = static_cast<PrintfChunk *>(arg);
+  chunk->data[chunk->length++] = c;
+  if (chunk->length == sizeof(chunk->data)) {
+    flushPrintfChunk(chunk);
+  }
+}
+
 // Public Methods //////////////////////////////////////////////////////////////
 
 /* default implementation: may be overridden */
@@ -189,9 +215,19 @@ size_t Print::println(const Printable& x)
 
 int Print::printf(const char* format, ...)
 {
+  int ret;
   va_list va;
   va_start(va, format);
-  int ret = vprintf(format, va);
+
+  if (this == &Serial) {
+    // Goes through _putchar(), which also flushes USB CDC
+    ret = vprintf(format, va);
+  } else {
+    PrintfChunk chunk = {this, 0, {}};
+    ret = vfctprintf(addToPrintfChunk, &chunk, format, va);
+    flushPrintfChunk(&chunk);
+  }
+
   va_end(va);
   return ret;
 }
